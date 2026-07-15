@@ -50,3 +50,14 @@ const (
 	// and propagate the error to the caller.
 	ExtractorAbort
 )
+
+// ImageSettings holds image extraction settings for a specific URL.
+type ImageSettings struct {
+	UserID    uint    `json:"user_id"`
+	URL       string  `json:"url"`
+	ExtractImages bool   `json:"extractImages"`
+	ImageQuality  float64 `json:"imageQuality"`
+	MaxImages     int    `json:"maxImages"`
+	MinWidth      int    `json:"minWidth"`
+	MinHeight     int    `json:"minHeight"`
+}

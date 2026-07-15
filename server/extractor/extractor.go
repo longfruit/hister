@@ -17,6 +17,7 @@ import (
 
 	"github.com/asciimoo/hister/config"
 	"github.com/asciimoo/hister/server/document"
+	"github.com/asciimoo/hister/server/extractor/extractors/twitter"
 	"github.com/asciimoo/hister/server/extractor/extractors/embeddedvideo"
 	"github.com/asciimoo/hister/server/extractor/extractors/github"
 	"github.com/asciimoo/hister/server/extractor/extractors/godoc"
@@ -135,6 +136,7 @@ func List() []ExtractorInfo {
 }
 
 var extractors = []Extractor{
+	&twitter.TwitterExtractor{},
 	&markdown.MarkdownExtractor{},
 	&org.OrgModeExtractor{},
 	&embeddedvideo.EmbeddedVideoExtractor{},

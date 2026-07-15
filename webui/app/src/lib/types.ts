@@ -8,6 +8,7 @@ export interface HistoryItem {
   add_count?: number;
   favicon?: string;
   text?: string;
+  images?: Array<{ src: string; alt?: string; title?: string }>;
 }
 
 export interface DocumentVersion {

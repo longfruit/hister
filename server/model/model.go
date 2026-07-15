@@ -83,6 +83,7 @@ func automigrate() error {
 		&CrawlJob{},
 		&CrawlURL{},
 		&DocumentVersion{},
+		&ImageSettings{},
 	)
 }
 

@@ -11,6 +11,7 @@
     { label: 'History', href: 'history', color: 'var(--hister-indigo)' },
     { label: 'Rules', href: 'rules', color: 'var(--hister-teal)' },
     { label: 'Add', href: 'add', color: 'var(--hister-coral)' },
+    { label: 'Images', href: 'images', color: 'var(--hister-violet)' },
   ];
 
   const iconBtn =

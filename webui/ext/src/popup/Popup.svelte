@@ -24,6 +24,17 @@
   let tabURL = $state('');
   let messageKey = $state(0); // to reappear message every time it is updated
   let pageLabel = $state('');
+  
+  // Image extraction settings
+  let extractImages = $state(true);
+  let imageQuality = $state(0.7);
+  let imageQualityPercent = $state(70);
+  let maxImages = $state(10);
+  let minWidth = $state(0);
+  let minHeight = $state(0);
+  let currentURL = $state('');
+  let isSaving = $state(false);
+  let spaNavigationDelay = $state(1000); // ms delay for SPA navigation detection
 
   function setMessage(mType, msg) {
     message = msg;
@@ -85,7 +96,7 @@
       'indexingEnabled',
       'histerCookies',
       'histerLabel',
-      'showIndexedBadge',
+      'spaNavigationDelay',
     ],
     (data) => {
       if (!data['histerURL']) {
@@ -96,6 +107,7 @@
       indexingEnabled = data['indexingEnabled'] !== false;
       showIndexedBadge = data['showIndexedBadge'] === true;
       pageLabel = data['histerLabel'] || '';
+      spaNavigationDelay = data['spaNavigationDelay'] || 1000;
 
       checkAuth(url, data['histerCookies'] || '');
 
@@ -110,7 +122,9 @@
         const currentTabURL = tab.url;
         if (currentTabURL) {
           tabURL = currentTabURL;
+          currentURL = currentTabURL;
           checkTabSkipRule(currentTabURL);
+          fetchImageSettings();
           chrome.runtime.sendMessage(
             { action: 'getTabState', tabId: tab.id, url: currentTabURL },
             (resp) => {
@@ -123,6 +137,72 @@
       });
     },
   );
+
+  // Check if current URL matches any skip rule
+  async function shouldSkipExtraction(): Promise<boolean> {
+    try {
+      const response = await chrome.runtime.sendMessage({ action: 'checkSkipRule', url: currentURL });
+      return response?.isSkipped === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Fetch image settings for current URL (uses background cache)
+  async function fetchImageSettings() {
+    if (!currentURL) return;
+    // Check skip rules before fetching settings
+    if (await shouldSkipExtraction()) return;
+    try {
+      const response = await chrome.runtime.sendMessage({ action: 'getImageSettings', url: currentURL });
+      if (response?.ok) {
+        const settings = response.settings;
+        extractImages = settings.extractImages !== false;
+        imageQuality = settings.imageQuality ?? 0.7;
+        imageQualityPercent = Math.round(imageQuality * 100);
+        maxImages = settings.maxImages ?? 10;
+        minWidth = settings.minWidth ?? 0;
+        minHeight = settings.minHeight ?? 0;
+      }
+    } catch (e) {
+      console.log('Failed to fetch image settings:', e);
+    }
+  }
+
+  // Save image settings for current URL (uses background script)
+  async function saveImageSettings() {
+    if (!currentURL) return;
+    try {
+      const response = await chrome.runtime.sendMessage({
+        action: 'saveImageSettings',
+        url: currentURL,
+        settings: {
+          extractImages: extractImages,
+          imageQuality: imageQuality,
+          maxImages: maxImages,
+          minWidth: minWidth,
+          minHeight: minHeight,
+        },
+      });
+      if (response?.ok) {
+        setSuccessMessage('Image settings saved');
+      } else {
+        setErrorMessage(response?.error ?? 'Failed to save image settings');
+      }
+    } catch (e) {
+      setErrorMessage('Failed to save image settings');
+    }
+  }
+
+  function getHeaders() {
+    const headers: HeadersInit = {};
+    for (const h of customHeaders) {
+      if (h.name) {
+        headers[h.name] = h.value || '';
+      }
+    }
+    return headers;
+}
 
   async function handleAddSkipRule(type: 'url' | 'domain', deleteMatches: boolean) {
     const pattern = type === 'url' ? buildUrlSkipPattern(tabURL) : buildDomainSkipPattern(tabURL);
@@ -187,12 +267,15 @@
                 histerCustomHeaders: $state.snapshot(customHeaders),
               })
               .then(() => {
-                setSuccessMessage('Settings saved');
-
-                chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-                  if (tabs?.length) {
-                    chrome.action.setBadgeText({ text: '', tabId: tabs[0].id! });
-                  }
+                // Also save URL-specific settings
+                saveImageSettings().then(() => {
+                  setSuccessMessage('Settings saved');
+                }).finally(() => {
+                  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                    if (tabs?.length) {
+                      chrome.action.setBadgeText({ text: '', tabId: tabs[0].id! });
+                    }
+                  });
                 });
               });
           })
@@ -205,6 +288,12 @@
       });
   }
 
+  function saveSPASettings() {
+    chrome.storage.local.set({ spaNavigationDelay: spaNavigationDelay }, () => {
+      setSuccessMessage('SPA navigation delay saved');
+    });
+  }
+
   function toggleIndexing() {
     chrome.storage.local.set({ indexingEnabled: indexingEnabled });
     setSuccessMessage(`Automatic indexing ${indexingEnabled ? 'enabled' : 'disabled'}`);
@@ -212,6 +301,15 @@
 
   function toggleShowIndexedBadge() {
     chrome.storage.local.set({ showIndexedBadge: showIndexedBadge });
+  }
+
+  function toggleExtractImages() {
+    // Do not flip extractImages here; the toggle button already does that.
+  }
+
+  function setImageQuality(quality: number) {
+    imageQuality = quality;
+    imageQualityPercent = Math.round(quality * 100);
   }
 
   function authenticate() {
@@ -389,6 +487,132 @@
         <Switch id="indexing" bind:checked={indexingEnabled} onCheckedChange={toggleIndexing} />
       </div>
     </div>
+
+    <!-- Image Extraction Toggle -->
+    <div class="border-brutal-border border-b-[3px] px-5 py-4">
+      <div class="flex items-center justify-between">
+        <Label for="extract-images" class="font-outfit text-text-brand cursor-pointer text-sm font-bold">
+          Extract images
+        </Label>
+        <Switch
+          id="extract-images"
+          bind:checked={extractImages}
+          onCheckedChange={toggleExtractImages}
+        />
+      </div>
+    </div>
+
+    <!-- Image Quality Slider (only shown when extraction is enabled) -->
+    {#if extractImages}
+      <div class="border-brutal-border border-b-[3px] px-5 py-4">
+        <div class="mb-2 flex items-center justify-between">
+          <Label class="font-outfit text-text-brand text-sm font-bold">WebP Quality</Label>
+          <span class="font-mono text-xs text-text-brand-muted">{imageQualityPercent}%</span>
+        </div>
+        <input
+          type="range"
+          min="1"
+          max="100"
+          bind:value={imageQualityPercent}
+          oninput={(e: Event) => setImageQuality(parseFloat(e.target.value) / 100)}
+          style="background-color: #4a5568; height: 4px; -webkit-appearance: none; appearance: none; cursor: pointer;"
+          class="w-full h-2 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-hister-indigo [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:shadow-[3px_3px_0_var(--brutal-shadow)] [&::-webkit-slider-thumb]:hover:shadow-[1px_1px_0_var(--brutal-shadow)] [&::-webkit-slider-thumb]:hover:border-hister-coral [&::-webkit-slider-thumb]:hover:translate-x-px [&::-webkit-slider-thumb]:hover:translate-y-px [&::-webkit-slider-thumb]:hover:cursor-pointer [&::-webkit-slider-thumb]:transition-all [&::-webkit-slider-thumb]:-translate-y-px [&::-webkit-slider-thumb]:z-10 [&::-webkit-slider-thumb]:relative [&::-webkit-slider-track]:appearance-none [&::-webkit-slider-track]:bg-gray-500 [&::-webkit-slider-track]:rounded-full [&::-webkit-slider-progress-bar]:bg-hister-indigo [&::-webkit-slider-progress-bar]:rounded-full"
+        />
+      </div>
+
+      <!-- Maximum Images to Extract (only shown when extraction is enabled) -->
+      <div class="border-brutal-border border-b-[3px] px-5 py-4">
+        <div class="mb-2 flex items-center justify-between">
+          <Label class="font-outfit text-text-brand text-sm font-bold">Max Images to Extract</Label>
+          <span class="font-mono text-xs text-text-brand-muted">{maxImages}</span>
+        </div>
+        <input
+          type="number"
+          bind:value={maxImages}
+          min="0"
+          class="w-full h-9 bg-page-bg border-hister-indigo font-fira font-outfit text-text-brand placeholder:text-text-brand-muted focus-visible:border-hister-coral border-[3px] px-3 text-sm shadow-none transition-colors focus-visible:ring-0"
+          oninput={(e: Event) => {
+            maxImages = parseInt(e.target.value) || 0;
+          }}
+        />
+      </div>
+
+      <!-- Minimum Width (only shown when extraction is enabled) -->
+      <div class="border-brutal-border border-b-[3px] px-5 py-4">
+        <div class="mb-2 flex items-center justify-between">
+          <Label class="font-outfit text-text-brand text-sm font-bold">Min Image Width (px)</Label>
+          <span class="font-mono text-xs text-text-brand-muted">{minWidth}</span>
+        </div>
+        <input
+          type="number"
+          bind:value={minWidth}
+          min="0"
+          class="w-full h-9 bg-page-bg border-hister-indigo font-fira font-outfit text-text-brand placeholder:text-text-brand-muted focus-visible:border-hister-coral border-[3px] px-3 text-sm shadow-none transition-colors focus-visible:ring-0"
+          oninput={(e: Event) => {
+            minWidth = parseInt(e.target.value) || 0;
+          }}
+        />
+      </div>
+
+      <!-- Minimum Height (only shown when extraction is enabled) -->
+      <div class="border-brutal-border border-b-[3px] px-5 py-4">
+        <div class="mb-2 flex items-center justify-between">
+          <Label class="font-outfit text-text-brand text-sm font-bold">Min Image Height (px)</Label>
+          <span class="font-mono text-xs text-text-brand-muted">{minHeight}</span>
+        </div>
+        <input
+          type="number"
+          bind:value={minHeight}
+          min="0"
+          class="w-full h-9 bg-page-bg border-hister-indigo font-fira font-outfit text-text-brand placeholder:text-text-brand-muted focus-visible:border-hister-coral border-[3px] px-3 text-sm shadow-none transition-colors focus-visible:ring-0"
+          oninput={(e: Event) => {
+            minHeight = parseInt(e.target.value) || 0;
+          }}
+        />
+      </div>
+
+      <!-- Save Image Settings Button -->
+      <div class="border-brutal-border border-b-[3px] px-5 py-4">
+        <Button
+          variant="outline"
+          onclick={() => {
+            isSaving = true;
+            saveImageSettings().then(() => {
+              isSaving = false;
+            });
+          }}
+          disabled={isSaving}
+          class="border-brutal-border font-outfit hover:border-hister-indigo h-9 w-full border-[3px] text-sm font-bold tracking-wide transition-all hover:shadow-[3px_3px_0_var(--brutal-shadow)] disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {#if isSaving}
+            <span class="animate-pulse">Saving...</span>
+          {:else}
+            Save Image Settings
+          {/if}
+        </Button>
+      </div>
+
+      <!-- SPA Navigation Delay -->
+      <div class="border-brutal-border border-b-[3px] px-5 py-4">
+        <div class="mb-2 flex items-center justify-between">
+          <Label class="font-outfit text-text-brand text-sm font-bold">SPA Navigation Delay (ms)</Label>
+          <span class="font-mono text-xs text-text-brand-muted">{spaNavigationDelay}</span>
+        </div>
+        <input
+          type="number"
+          bind:value={spaNavigationDelay}
+          min="100"
+          max="10000"
+          class="w-full h-9 bg-page-bg border-hister-indigo font-fira font-outfit text-text-brand placeholder:text-text-brand-muted focus-visible:border-hister-coral border-[3px] px-3 text-sm shadow-none transition-colors focus-visible:ring-0"
+          oninput={(e: Event) => {
+            saveSPASettings();
+          }}
+        />
+        <p class="mt-1 text-xs text-text-brand-muted">
+          Delay before extracting content after SPA navigation
+        </p>
+      </div>
+    {/if}
 
     <!-- Reindex section -->
     {#if !isPageSkipped}

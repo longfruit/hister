@@ -28,6 +28,7 @@ import (
 	"github.com/asciimoo/hister/server/extractor"
 	"github.com/asciimoo/hister/server/indexer"
 	"github.com/asciimoo/hister/server/model"
+	"gorm.io/gorm"
 	"github.com/asciimoo/hister/server/static"
 	"github.com/asciimoo/hister/server/types"
 
@@ -2038,4 +2039,100 @@ func (c *webContext) JSONStatus(status int, o any) {
 
 func (c *webContext) Redirect(u string) {
 	http.Redirect(c.Response, c.Request, u, http.StatusFound)
+}
+
+func serveImageSettings(c *webContext) {
+	m := c.Request.Method
+	url := c.Request.URL.Query().Get("url")
+	if url == "" {
+		http.Error(c.Response, "url parameter required", http.StatusBadRequest)
+		return
+	}
+
+	// Get existing settings
+	var settings types.ImageSettings
+	if err := model.DB.Where("user_id = ? AND url = ?", c.UserID, url).First(&settings).Error; err != nil && err != gorm.ErrRecordNotFound {
+		// No existing settings, use defaults
+		settings = types.ImageSettings{
+			UserID:        c.UserID,
+			URL:           url,
+			ExtractImages: true,
+			ImageQuality:  0.7,
+			MaxImages:     10,
+			MinWidth:      0,
+			MinHeight:     0,
+		}
+	}
+
+	switch m {
+	case http.MethodGet:
+		// Return current settings
+		c.JSON(map[string]any{
+			"extractImages":   settings.ExtractImages,
+			"imageQuality":    settings.ImageQuality,
+			"maxImages":       settings.MaxImages,
+			"minWidth":        settings.MinWidth,
+			"minHeight":       settings.MinHeight,
+		})
+
+	case http.MethodPost:
+		// Update settings
+		var req struct {
+            ExtractImages bool    `json:"extractImages"`
+            ImageQuality  float64 `json:"imageQuality"`
+            MaxImages     int     `json:"maxImages"`
+            MinWidth      int     `json:"minWidth"`
+            MinHeight     int     `json:"minHeight"`
+        }
+		if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil {
+			log.Error().Err(err).Msg("failed to parse image settings from save request")
+			http.Error(c.Response, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+
+		// Validate and extract values
+        settings.ExtractImages = req.ExtractImages
+        settings.ImageQuality = req.ImageQuality
+        settings.MaxImages = req.MaxImages
+        settings.MinWidth = req.MinWidth
+        settings.MinHeight = req.MinHeight
+
+		// Validate
+		if settings.ImageQuality < 0 || settings.ImageQuality > 1 {
+			http.Error(c.Response, "imageQuality must be between 0 and 1", http.StatusBadRequest)
+			return
+		}
+		if settings.MaxImages < 0 {
+			http.Error(c.Response, "maxImages cannot be negative", http.StatusBadRequest)
+			return
+		}
+
+		// Save
+		if err := model.SaveImageSettings(c.UserID, url, settings); err != nil {
+			log.Error().Err(err).Str("url", url).Msg("failed to save image settings")
+			serve500(c)
+			return
+		}
+
+		c.JSON(map[string]any{
+			"extractImages":   settings.ExtractImages,
+			"imageQuality":    settings.ImageQuality,
+			"maxImages":       settings.MaxImages,
+			"minWidth":        settings.MinWidth,
+			"minHeight":       settings.MinHeight,
+		})
+
+	case http.MethodDelete:
+		// Delete settings
+		if err := model.DeleteImageSettings(c.UserID, url); err != nil {
+			log.Error().Err(err).Str("url", url).Msg("failed to delete image settings")
+			serve500(c)
+			return
+		}
+
+		c.JSON(map[string]any{"success": true})
+
+	default:
+		http.Error(c.Response, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }

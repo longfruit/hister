@@ -15,6 +15,8 @@ const (
 	PATCH string = "PATCH"
 	// HEAD is HTTP HEAD request type
 	HEAD string = "HEAD"
+	// DELETE is HTTP DELETE request type
+	DELETE string = "DELETE"
 )
 
 type endpointHandler func(*webContext)
@@ -509,6 +511,54 @@ func init() {
 			CSRFRequired: true,
 			Handler:      serveRules,
 			Description:  "Retrieve current skip/priority rules and query aliases",
+		},
+		{
+			Name:         "Get image settings",
+			Path:         "/api/image-settings",
+			Method:       GET,
+			CSRFRequired: false,
+			Handler:      serveImageSettings,
+			Description:  "Retrieve image extraction settings for a URL",
+			Args: []*EndpointArg{
+				{
+					Name:        "url",
+					Type:        "string",
+					Required:    true,
+					Description: "URL to get settings for",
+				},
+			},
+		},
+		{
+			Name:         "Save image settings",
+			Path:         "/api/image-settings",
+			Method:       POST,
+			CSRFRequired: false,
+			Handler:      serveImageSettings,
+			Description:  "Update image extraction settings for a URL",
+			Args: []*EndpointArg{
+				{
+					Name:        "url",
+					Type:        "string",
+					Required:    true,
+					Description: "URL to set settings for",
+				},
+			},
+		},
+		{
+			Name:         "Delete image settings",
+			Path:         "/api/image-settings",
+			Method:       DELETE,
+			CSRFRequired: false,
+			Handler:      serveImageSettings,
+			Description:  "Delete image extraction settings for a URL",
+			Args: []*EndpointArg{
+				{
+					Name:        "url",
+					Type:        "string",
+					Required:    true,
+					Description: "URL to delete settings for",
+				},
+			},
 		},
 		{
 			Name:         "Save rules",

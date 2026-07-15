@@ -1,4 +1,5 @@
 import { fetchAPI, sendPageData, sendPDFData, sendResult } from '../modules/network';
+import type { ImgSettings } from '../modules/extract';
 
 const missingURLMsg = {
   error: 'Missing or invalid Hister server URL. Configure it in the addon popup.',
@@ -116,6 +117,44 @@ interface SkipRulesCache {
 // Perhaps a websocket connection to the server which pushes skip rule changes?
 const SKIP_RULES_TTL = 60_000;
 let skipRulesCache: SkipRulesCache | null = null;
+
+// Image settings cache per URL
+const IMAGE_SETTINGS_TTL = 60_000;
+type ImageSettingsCache = Record<string, { settings: ImgSettings; timestamp: number }>;
+let imageSettingsCache: ImageSettingsCache = {};
+
+async function getImageSettingsFromCacheOrServer(
+  serverURL: string,
+  customHeaders: CustomHeader[],
+  url: string,
+): Promise<ImgSettings> {
+  const now = Date.now();
+  const queryDomain = new URL(url).hostname;
+  const cached = imageSettingsCache[queryDomain];
+  if (cached && now - cached.timestamp < IMAGE_SETTINGS_TTL) {
+    return cached.settings;
+  }
+
+  try {
+    const baseURL = serverURL.endsWith('/') ? serverURL : serverURL + '/';
+    const response = await fetchAPI(`${baseURL}api/image-settings?url=${encodeURIComponent(queryDomain)}`, { customHeaders });
+    if (response.ok) {
+      const data = await response.json();
+      const settings: ImgSettings = {
+        extractImages: data.extractImages !== false,
+        imageQuality: data.imageQuality ?? 0.7,
+        maxImages: data.maxImages ?? 10,
+        minWidth: data.minWidth ?? 0,
+        minHeight: data.minHeight ?? 0,
+      };
+      imageSettingsCache[queryDomain] = { settings, timestamp: now };
+      return settings;
+    }
+  } catch (_) {}
+
+  // Return default settings on error
+  return { extractImages: true, imageQuality: 0.7, maxImages: 10, minWidth: 0, minHeight: 0 };
+}
 
 async function getSkipPatterns(
   serverURL: string,
@@ -359,13 +398,32 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== 'local') return;
-  if (!('indexingEnabled' in changes || 'histerURL' in changes || 'showIndexedBadge' in changes))
+  if (!('indexingEnabled' in changes || 'histerURL' in changes || 'showIndexedBadge' in changes)) {
     return;
-  if ('histerURL' in changes) skipRulesCache = null;
+  }
+  if ('histerURL' in changes) {
+    skipRulesCache = null;
+    // Clear all image settings cache when server URL changes
+    imageSettingsCache = {};
+  }
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab?.id && tab.url) await updateTabIcon(tab.id, tab.url);
   } catch (_) {}
+
+  // Send server URL to content scripts so they can fetch URL-specific settings
+  if ('histerURL' in changes) {
+    chrome.tabs.query({}, (tabs) => {
+      tabs.forEach((tab) => {
+        if (tab.id) {
+          chrome.tabs.sendMessage(tab.id, {
+            action: 'updateServerURL',
+            serverURL: data['histerURL'] || '',
+          });
+        }
+      });
+    });
+  }
 });
 
 async function isUrlPreviouslyIndexed(
@@ -462,6 +520,48 @@ function cjsMsgHandler(request, sender, sendResponse) {
         return;
       }
 
+      if (request.action === 'getImageSettings') {
+        if (!u) {
+          sendResponse({ error: 'No server URL configured' });
+          return;
+        }
+        getImageSettingsFromCacheOrServer(u, customHeaders, request.url).then((settings) => {
+          sendResponse({ ok: true, settings });
+        });
+        return;
+      }
+
+      if (request.action === 'saveImageSettings') {
+        if (!u) {
+          sendResponse({ error: 'No server URL configured' });
+          return;
+        }
+        const queryDomain = new URL(request.url).hostname;
+        const baseURL = u.endsWith('/') ? u : u + '/';
+        fetch(`${baseURL}api/image-settings?url=${encodeURIComponent(queryDomain)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...Object.fromEntries(customHeaders.map(h => [h.name, h.value])) },
+          body: JSON.stringify({
+            extractImages: request.settings.extractImages,
+            imageQuality: request.settings.imageQuality,
+            maxImages: request.settings.maxImages,
+            minWidth: request.settings.minWidth,
+            minHeight: request.settings.minHeight,
+          }),
+        }).then((response) => {
+          if (response.ok) {
+            sendResponse({ ok: true });
+            // Invalidate image settings cache for this domain so other tabs get fresh settings
+            delete imageSettingsCache[queryDomain];
+          } else {
+            sendResponse({ ok: false, error: 'Failed to save settings' });
+          }
+        }).catch((err) => {
+          sendResponse({ ok: false, error: err.message });
+        });
+        return;
+      }
+
       if (request.action === 'addSkipRule') {
         if (!u) {
           sendResponse({ error: 'No server URL configured' });
@@ -507,12 +607,19 @@ function cjsMsgHandler(request, sender, sendResponse) {
           sendResponse({ status: 'disabled' });
           return;
         }
-        chrome.storage.local.get(['histerLabel']).then((labelData) => {
-          const pageData = { ...request.pageData };
-          if (labelData['histerLabel']) {
-            pageData.label = labelData['histerLabel'];
+        const requestURL = request.pageData.url;
+        const baseURL = u.endsWith('/') ? u : u + '/';
+        getSkipPatterns(baseURL, customHeaders).then((patterns) => {
+          if (patterns.some((re) => re.test(requestURL))) {
+            sendResponse({ isSkipped: true });
+            return;
           }
-          sendPageData(u + 'api/add', pageData, customHeaders)
+          chrome.storage.local.get(['histerLabel']).then((labelData) => {
+            const pageData = { ...request.pageData };
+            if (labelData['histerLabel']) {
+              pageData.label = labelData['histerLabel'];
+            }
+            sendPageData(u + 'api/add', pageData, customHeaders)
             .then((r) => {
               if (r.status === 201) {
                 setNormalIcon(sender.tab.id);
@@ -524,6 +631,8 @@ function cjsMsgHandler(request, sender, sendResponse) {
               } else if (r.status === 406) {
                 // URL matched a server-side skip rule; invalidate cache and grey out
                 skipRulesCache = null;
+                // Clear image settings cache for this URL
+                delete imageSettingsCache[sender.tab.url || ''];
                 setGreyIcon(sender.tab.id);
               } else if (r.status === 422) {
                 // Document rejected due to sensitive content; not an error
@@ -538,6 +647,7 @@ function cjsMsgHandler(request, sender, sendResponse) {
               setErrorBadge(sender.tab.id);
               sendResponse({ error: err.message });
             });
+          });
         });
         return true;
       }

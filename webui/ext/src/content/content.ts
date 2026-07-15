@@ -1,4 +1,4 @@
-import { PageData, extractPageData, registerResultExtractor } from '../modules/extract';
+import { PageData, extractPageData, registerResultExtractor, loadImageExtractionSettings } from '../modules/extract';
 
 let d: PageData;
 // ms
@@ -9,6 +9,16 @@ const sleepIncrementRatio = 2;
 // Cleared when the page navigates to a different URL.
 let skippedUrl: string | null = null;
 let updateTimer: ReturnType<typeof setTimeout> | null = null;
+let serverURL = '';
+
+// Check if current URL matches any skip rule
+async function shouldSkipExtraction(url: string): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    chrome.runtime.sendMessage({ action: 'checkSkipRule', url: url }, (msg) => {
+      resolve(msg ? msg.isSkipped : null);
+    });
+  });
+}
 
 // @ts-ignore
 var isFirefox = typeof InstallTrigger !== 'undefined';
@@ -34,7 +44,15 @@ if (isFirefox) {
 // Detect SPA navigations via the Navigation API (fires on window.navigation,
 // not on window). Falls back to polling for browsers without it.
 if (typeof window.navigation !== 'undefined') {
-  window.navigation.addEventListener('navigatesuccess', update);
+  window.navigation.addEventListener('navigatesuccess', async () => {
+    const spaDelay = await new Promise((resolve) => {
+      chrome.storage.local.get(['spaNavigationDelay'], (data) => {
+        const delay = data['spaNavigationDelay'] || 1000;
+        resolve(delay);
+      });
+    });
+    setTimeout(extract, spaDelay);
+  });
 }
 
 function scheduleUpdate() {
@@ -44,7 +62,7 @@ function scheduleUpdate() {
   updateTimer = setTimeout(update, sleepTime);
 }
 
-function extract(sendResponse, actionType, force) {
+async function extract(sendResponse, actionType, force): Promise<void> {
   if (!isContextValid()) return;
   const navEntry = window.performance.getEntries().find((e) => e.entryType === 'navigation') as
     PerformanceNavigationTiming | undefined;
@@ -54,8 +72,9 @@ function extract(sendResponse, actionType, force) {
   registerResultExtractor(window, (r) => {
     if (isContextValid()) chrome.runtime.sendMessage({ resultData: r });
   });
+  if (await shouldSkipExtraction(window.location.href)) return;
   try {
-    d = extractPageData();
+    d = await extractPageData();
   } catch (e) {
     console.log('failed to extract page data:', e);
     return;
@@ -77,17 +96,18 @@ function extract(sendResponse, actionType, force) {
     // Always start polling for URL/content changes, even if the initial
     // submission failed (e.g. skip rule). The page may navigate to a
     // non-skipped URL later (SPA).
-    scheduleUpdate();
+    //scheduleUpdate(); // not useful for local uses
   });
 }
 
-function update() {
+async function update(): Promise<void> {
   if (!d || !isContextValid()) {
     return;
   }
+  if (await shouldSkipExtraction(window.location.href)) return;
   let d2;
   try {
-    d2 = extractPageData();
+    d2 = await extractPageData();
   } catch (e) {
     console.log('failed to extract page data', e);
     return;
@@ -114,7 +134,7 @@ function update() {
 
 // Get message from background page
 // TODO check sender
-chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+chrome.runtime.onMessage.addListener(async function (request, sender, sendResponse) {
   if (!request) {
     return;
   }
@@ -123,8 +143,12 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     return;
   }
   if (request.action == 'reindex') {
-    extract(sendResponse, 'reindex', true);
+    await extract(sendResponse, 'reindex', true);
     return true;
   }
-  console.log('message received', request);
+  if (request.action == 'updateServerURL') {
+    serverURL = request.serverURL || '';
+    await loadImageExtractionSettings();
+    return true;
+  }
 });

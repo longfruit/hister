@@ -54,6 +54,12 @@
     mime?: string;
   }
 
+  interface EmbeddedImage {
+    src: string;
+    alt?: string;
+    title?: string;
+  }
+
   let showEmbeddedVideos = $state(false);
 
   function parseTemplateData(c: string): any | null {
@@ -364,6 +370,12 @@
           {(meta.videos as EmbeddedVideo[]).length === 1 ? 'video' : 'videos'}
         </button>
       {/if}
+      {#if meta?.images?.length}
+        <span class="font-inter mt-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-brand-muted hover:text-text-brand">
+          <Video class="size-3.5 shrink-0" />
+          {meta.images.length} embedded image{meta.images.length === 1 ? '' : 's'}
+        </span>
+      {/if}
     </div>
     {#if viewingVersion}
       <div
@@ -500,6 +512,30 @@
                   null,
                   2,
                 )}</pre>
+            </details>
+          {/if}
+          {#if meta?.images?.length}
+            <details class="not-prose border-border-brand-muted mt-6 border-t pt-3">
+              <summary
+                class="font-inter text-text-brand-muted cursor-pointer text-xs tracking-wide uppercase"
+              >
+                Embedded images ({meta.images.length})
+              </summary>
+              <div class="not-prose mt-2 space-y-4">
+                {#each meta.images as img, index (index)}
+                  {@const i = img as EmbeddedImage}
+                  <figure>
+                    {#if i.alt}
+                      <figcaption class="text-xs text-text-brand-secondary">{i.alt}</figcaption>
+                    {/if}
+                    <img
+                      src={i.src}
+                      alt={i.alt || i.title || 'Embedded image'}
+                      class="border-brutal-border w-full border-2 object-cover"
+                    />
+                  </figure>
+                {/each}
+              </div>
             </details>
           {/if}
         </div>

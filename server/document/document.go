@@ -266,6 +266,12 @@ func (d *Document) GetPreviewMeta() map[string]any {
 			meta["videos"] = vids
 		}
 	}
+	if raw, ok := d.Metadata["images"].(string); ok && raw != "" {
+		var imgs []map[string]any
+		if err := json.Unmarshal([]byte(raw), &imgs); err == nil && len(imgs) > 0 {
+			meta["images"] = imgs
+		}
+	}
 	if len(meta) == 0 {
 		return nil
 	}
@@ -292,4 +298,11 @@ func fullURL(base, u string) string {
 		return ""
 	}
 	return pb.ResolveReference(pu).String()
+}
+
+// ImageEntry holds a single embedded image found in a document.
+type ImageEntry struct {
+	Src  string `json:"src"`
+	Alt  string `json:"alt,omitempty"`
+	Title string `json:"title,omitempty"`
 }

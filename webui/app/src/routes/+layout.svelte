@@ -49,7 +49,7 @@
 <div class="flex h-dvh flex-col overflow-hidden">
   <SiteHeader {config} onLogout={handleLogout} />
 
-  <main class="flex min-h-0 flex-1 flex-col overflow-clip">
+  <main class="flex min-h-0 flex-1 flex-col overflow-y-auto">
     {@render children()}
   </main>
 
